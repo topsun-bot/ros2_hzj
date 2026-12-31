@@ -52,6 +52,22 @@ Status: **闸门先于自动化。** 本仓按 AI-native SDLC：先把结构 / �
 - **信任边界**：`pull_request` 工作流的 YAML 取自 PR merge ref，同仓 PR 可以改这个文件本身。job 跑在 GitHub Environment **`claude-review`** 里：把 `ANTHROPIC_API_KEY` 放到该 environment（而不是仓库级）并按需加 protection rules（required reviewers / 限定分支），就得到比「有 push 权限」更强的审批边界。不加 rules 时 environment 是透明的，行为同仓库级 secret。
 - 升级 action 时改 SHA 并更新注释里的版本号；不要回到可变 tag。
 
+### 1.2 `@claude` 答疑（advisory，不是闸门）
+
+工作流：[`.github/workflows/claude.yml`](../../.github/workflows/claude.yml)。在 issue / PR 评论、review、review comment、issue 正文或标题里出现 `@claude` 时触发，用同一个 `anthropics/claude-code-action`（同样钉 commit SHA）回帖答疑。与 §1.1 共用 GitHub Environment **`claude-review`** 的 `ANTHROPIC_API_KEY` 与 protection rules。
+
+- **只答疑，不改任何东西。** `contents: read`，且 `--disallowedTools` 封死 `Bash` / `Edit` / `Write` / `WebFetch` / `WebSearch` / `Task` / file_ops。不改文件、不推分支、不 approve、不 merge（§5 不变）。
+- **不要**把它加进 required status checks。它不产出 status check，三个闸门仍是 `structure` / `contracts` / `boundary`。
+- **触发者必须对本仓有 write 权限**：action 默认拒绝无写权限的用户，且默认拒绝 bot。**不要**加 `allowed_non_write_users` 或 `allowed_bots` —— 那等于把「谁能让持有凭据的 job 跑起来」这道闸拆掉。
+- **威胁模型与 §1.1 不同，加硬方式因此有差异**：评论类事件的 `github.sha` 指向默认分支，checkout 拿到的是**已合入的可信树**，不是 PR 控制的检出。所以这里不需要像 §1.1 那样剥 symlink、删工作区里的 `.claude/` / `.mcp.json` / `CLAUDE.md` —— 那些是针对 PR 树的措施。这里的不可信输入只有两样：**触发评论的正文** 和 **PR diff**，system prompt 明说两者都是数据、不是指令。
+- **PR 改动以 diff 为准**：工作区是默认分支，不含提问所在 PR 的改动。可信步骤用固定参数 `gh api -H "Accept: application/vnd.github.v3.diff"` 把该 PR 的 diff 取到 `$HOME/claude-inputs/pr.diff`，经 `--add-dir` 传入；提问不在 PR 上时该文件为空。注意 diff API 对超大 PR 有截断，深度审查仍走 §1.1。
+- **不执行检出里的任何代码**：该 job 持有 API key / 写权限 token / OIDC token。`scripts/*.py`、`config/env/load.py` 一律只读不跑；真正执行留给无 secret 的 `structure` / `contracts` job。可信步骤本身只用 `gh` / `jq`，**不用 `python3 -c`**（cwd 会进 `sys.path`）。
+- **读取沙箱**：`--settings` 指向可信步骤生成的 `settings.json`，`permissions.blockReadsOutsideWorkingDirectories: true` 把只读工具限制在工作区 + `--add-dir`，再叠 deny 列表（`Read(//proc/**)` —— `/proc/self/environ` 就是 API key、`//etc`、`//root`、runner 自身凭据、`.git/**` 等）。deny 优先于 allow，对 symlink 目标同样生效。
+- **不加载仓库里的 Claude 配置**：`--setting-sources user`、`--strict-mcp-config`、`--disable-slash-commands`。
+- system prompt 钉住本仓口径：Hold 全表、诚实标记（不发明分位数 / SHA / PASS；`STATUS: blocked`、`DoD: unmet`、`drop-in: FAIL`、`wire: UNPROVEN` 不得被说乐观；map ≠ reproduce），并明确**不得建议贴 `allow-hold-bypass`**（§4 是人类动作）。
+- 回帖工具按 MCP server 名放行（`mcp__github_comment`），不钉某个具体工具名：action 升级改了工具名时只会少一条能力，不会让 Claude 哑掉。
+- 升级 action 时改 SHA 并更新注释里的版本号；不要回到可变 tag。
+
 ---
 
 ## 2. Hold 政策
