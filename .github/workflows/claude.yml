@@ -7,8 +7,9 @@ name: claude
 #   claude-code-review.yml 那样剥 symlink、删工作区里的 Claude 配置 —— 那是为
 #   `pull_request` 的 PR 检出准备的。这里的不可信输入只有两样：**触发评论的正文** 和
 #   **PR diff**，两者都当数据喂进去，prompt 里明说不得当指令执行。
-# - **触发者必须有写权限**。action 默认只接受对本仓有 write 权限的用户，且默认拒绝
-#   bot（未设 `allowed_non_write_users` / `allowed_bots`，不要加）。
+# - **触发者必须有写权限**，两道闸：job 的 `if` 先按 `author_association` 过滤
+#   （OWNER / MEMBER / COLLABORATOR），action 内部再校验一次 write 权限并默认拒绝 bot
+#   （未设 `allowed_non_write_users` / `allowed_bots`，不要加）。
 # - **该 job 持有凭据**（API key、写权限 token、OIDC token），所以模型拿不到任何执行能力：
 #   `--allowedTools` 只有只读文件工具 + 回帖工具，`--disallowedTools` 明确封死
 #   Bash / Edit / Write / WebFetch / WebSearch / Task / file_ops。
@@ -17,8 +18,10 @@ name: claude
 #   就是 API key，必须读不到）。deny 优先于 allow，对 symlink 目标同样生效。
 # - **不加载仓库里的 Claude 配置**：`--setting-sources user` / `--strict-mcp-config` /
 #   `--disable-slash-commands`，hooks、`apiKeyHelper`、`.mcp.json`、项目 skills 都不生效。
-# - **无写权限**：`contents: read`。Claude 在本仓只答疑，不改文件、不推分支、不合入
-#   （§5「人类批准 merge」不变）。
+# - **权限按用途给足，不多给**：`contents: read`（代码只读 —— 不改文件、不推分支、不合入，
+#   §5「人类批准 merge」不变）；`pull-requests: write` + `issues: write` 是**回帖**所需，
+#   Claude 确实能写 PR / issue 评论，这不是「完全只读」；`id-token: write` 用于 OIDC 换
+#   短期 Claude App token。能写评论 ≠ 能改代码。
 # - 两个 action 都钉 commit SHA；`persist-credentials: false`，token 不落 `.git/config`。
 # - job 跑在 GitHub Environment `claude-review`，与 §1.1 共用 secret 与 protection rules。
 #
@@ -41,11 +44,26 @@ concurrency:
 jobs:
   claude:
     name: claude
+    # 两道闸，缺一不可：
+    # 1) 这里按 author_association 过滤 —— 本仓是 public，任何人都能评论。action 自身的
+    #    write 权限校验发生在 job 跑起来之后，拦得住付费 API 调用，拦不住「陌生人反复刷
+    #    @claude 让持有 secret 的 job 空转、烧 Actions 分钟数」。这道闸在 runner 启动前
+    #    就 fail closed。
+    # 2) action 内部仍会再校验一次 write 权限（默认行为，不要用
+    #    allowed_non_write_users / allowed_bots 拆掉它）。
     if: >-
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
-      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
-      (github.event_name == 'issues' && (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')))
+      (github.event_name == 'issue_comment' &&
+        contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review_comment' &&
+        contains(github.event.comment.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
+      (github.event_name == 'pull_request_review' &&
+        contains(github.event.review.body, '@claude') &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association)) ||
+      (github.event_name == 'issues' &&
+        (contains(github.event.issue.body, '@claude') || contains(github.event.issue.title, '@claude')) &&
+        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: claude-review

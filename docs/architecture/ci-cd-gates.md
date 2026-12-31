@@ -56,9 +56,10 @@ Status: **闸门先于自动化。** 本仓按 AI-native SDLC：先把结构 / �
 
 工作流：[`.github/workflows/claude.yml`](../../.github/workflows/claude.yml)。在 issue / PR 评论、review、review comment、issue 正文或标题里出现 `@claude` 时触发，用同一个 `anthropics/claude-code-action`（同样钉 commit SHA）回帖答疑。与 §1.1 共用 GitHub Environment **`claude-review`** 的 `ANTHROPIC_API_KEY` 与 protection rules。
 
-- **只答疑，不改任何东西。** `contents: read`，且 `--disallowedTools` 封死 `Bash` / `Edit` / `Write` / `WebFetch` / `WebSearch` / `Task` / file_ops。不改文件、不推分支、不 approve、不 merge（§5 不变）。
+- **权限按用途给足，不多给**：`contents: read`（代码只读 —— 不改文件、不推分支、不 approve、不 merge，§5 不变）；`pull-requests: write` + `issues: write` 是**回帖**所需 —— Claude 确实能写 PR / issue 评论，**这不是「完全只读」**，别把评论写权限读成全只读；`id-token: write` 用于 OIDC 换短期 Claude App token。能写评论 ≠ 能改代码：`--disallowedTools` 另外封死 `Bash` / `Edit` / `Write` / `WebFetch` / `WebSearch` / `Task` / file_ops。
 - **不要**把它加进 required status checks。它不产出 status check，三个闸门仍是 `structure` / `contracts` / `boundary`。
-- **触发者必须对本仓有 write 权限**：action 默认拒绝无写权限的用户，且默认拒绝 bot。**不要**加 `allowed_non_write_users` 或 `allowed_bots` —— 那等于把「谁能让持有凭据的 job 跑起来」这道闸拆掉。
+- **触发者必须对本仓有 write 权限，两道闸**：①job 的 `if` 先按 `author_association` 过滤（只放 `OWNER` / `MEMBER` / `COLLABORATOR`）；②action 内部再校验一次 write 权限，并默认拒绝 bot。**不要**加 `allowed_non_write_users` 或 `allowed_bots` —— 那等于把第二道闸拆掉。
+  为什么第一道闸不能省：**本仓是 public**，任何人都能评论。action 的校验发生在 job **跑起来之后** —— 它拦得住付费 API 调用，拦不住「陌生人反复刷 `@claude` 让持有 secret 的 job 空转、烧 Actions 分钟数」。`if` 这道闸在 runner 启动前就 fail closed。
 - **威胁模型与 §1.1 不同，加硬方式因此有差异**：评论类事件的 `github.sha` 指向默认分支，checkout 拿到的是**已合入的可信树**，不是 PR 控制的检出。所以这里不需要像 §1.1 那样剥 symlink、删工作区里的 `.claude/` / `.mcp.json` / `CLAUDE.md` —— 那些是针对 PR 树的措施。这里的不可信输入只有两样：**触发评论的正文** 和 **PR diff**，system prompt 明说两者都是数据、不是指令。
 - **PR 改动以 diff 为准**：工作区是默认分支，不含提问所在 PR 的改动。可信步骤用固定参数 `gh api -H "Accept: application/vnd.github.v3.diff"` 把该 PR 的 diff 取到 `$HOME/claude-inputs/pr.diff`，经 `--add-dir` 传入；提问不在 PR 上时该文件为空。注意 diff API 对超大 PR 有截断，深度审查仍走 §1.1。
 - **不执行检出里的任何代码**：该 job 持有 API key / 写权限 token / OIDC token。`scripts/*.py`、`config/env/load.py` 一律只读不跑；真正执行留给无 secret 的 `structure` / `contracts` job。可信步骤本身只用 `gh` / `jq`，**不用 `python3 -c`**（cwd 会进 `sys.path`）。
