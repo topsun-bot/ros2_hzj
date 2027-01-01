@@ -2,11 +2,15 @@ name: claude
 
 # `@claude` 答疑。与 claude-code-review.yml（§1.1）同一条安全线，但威胁模型不同：
 #
-# - **工作区是可信的**。`issue_comment` / `issues` 等事件的 `github.sha` 指向默认分支，
-#   checkout 拿到的是已合入的代码，不是 PR 控制的树。所以这里不需要像
-#   claude-code-review.yml 那样剥 symlink、删工作区里的 Claude 配置 —— 那是为
-#   `pull_request` 的 PR 检出准备的。这里的不可信输入只有两样：**触发评论的正文** 和
-#   **PR diff**，两者都当数据喂进去，prompt 里明说不得当指令执行。
+# - **工作区显式钉默认分支，因此可信**。四个触发事件的 `github.sha` 并不一致
+#   （官方 events 文档的表格）：`issue_comment` / `issues` 落在默认分支，但
+#   `pull_request_review` / `pull_request_review_comment` 落在 `refs/pull/N/merge`
+#   的 merge commit —— 那是 **PR 控制的树**。所以这里不能用 `github.sha`，必须显式
+#   `ref: github.event.repository.default_branch`（见下面的 checkout）。钉住之后四个
+#   事件的工作区统一是已合入的代码，才轮得到「不必像 claude-code-review.yml 那样剥
+#   symlink、删工作区里的 Claude 配置」这个结论 —— 那组措施是为 PR 树准备的。
+#   这里的不可信输入只有两样：**触发评论的正文** 和 **PR diff**，两者都当数据喂进去，
+#   prompt 里明说不得当指令执行。
 # - **触发者必须有写权限**，两道闸：job 的 `if` 先按 `author_association` 过滤
 #   （OWNER / MEMBER / COLLABORATOR），action 内部再校验一次 write 权限并默认拒绝 bot
 #   （未设 `allowed_non_write_users` / `allowed_bots`，不要加）。
@@ -25,7 +29,9 @@ name: claude
 # - 两个 action 都钉 commit SHA；`persist-credentials: false`，token 不落 `.git/config`。
 # - job 跑在 GitHub Environment `claude-review`，与 §1.1 共用 secret 与 protection rules。
 #
-# 不是闸门：本工作流不产出 status check，不要加进 required checks。
+# 不是闸门：本工作流是 Actions job，**会**产出 check run（说它「不产出 status check」
+# 是错的）。准确口径是 advisory —— **不得**把它设为 required status check，
+# 必绿的仍只有 ci.yml 的 structure / contracts / boundary。
 
 on:
   issue_comment:
@@ -34,6 +40,8 @@ on:
     types: [created]
   pull_request_review:
     types: [submitted]
+  # 刻意不收 `edited`：否则含 `@claude` 的 issue 每改一个错别字都会重跑一次持有凭据的
+  # job。要问一个已有的 issue，发一条新评论即可（issue_comment 那条路本来就通）。
   issues:
     types: [opened, assigned]
 
@@ -76,8 +84,13 @@ jobs:
       # v4.4.0
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          # 评论类事件的 github.sha 指向默认分支：可信树，不是 PR 检出。
-          ref: ${{ github.sha }}
+          # 不要改回 github.sha。官方 events 文档的表格：pull_request_review 与
+          # pull_request_review_comment 的 GITHUB_SHA 是 refs/pull/N/merge 上的 merge
+          # commit，即 PR 控制的树；只有 issue_comment / issues 才落在默认分支。用
+          # github.sha 会把 PR 可控内容检出到持有凭据的 job 的工作区根 —— 正是官方
+          # security.md 禁止的那件事。显式钉默认分支，四个事件统一为可信工作区。
+          # PR 的改动只经下一步的受信 diff 进入，不经工作区。
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 1
           persist-credentials: false
 
