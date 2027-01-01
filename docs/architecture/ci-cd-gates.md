@@ -52,6 +52,43 @@ Status: **闸门先于自动化。** 本仓按 AI-native SDLC：先把结构 / �
 - **信任边界**：`pull_request` 工作流的 YAML 取自 PR merge ref，同仓 PR 可以改这个文件本身。job 跑在 GitHub Environment **`claude-review`** 里：把 `ANTHROPIC_API_KEY` 放到该 environment（而不是仓库级）并按需加 protection rules（required reviewers / 限定分支），就得到比「有 push 权限」更强的审批边界。不加 rules 时 environment 是透明的，行为同仓库级 secret。
 - 升级 action 时改 SHA 并更新注释里的版本号；不要回到可变 tag。
 
+### 1.2 `@claude` 答疑（advisory，不是闸门）
+
+工作流：[`.github/workflows/claude.yml`](../../.github/workflows/claude.yml)。用同一个 `anthropics/claude-code-action`（同样钉 commit SHA）回帖答疑，与 §1.1 共用 GitHub Environment **`claude-review`** 的 `ANTHROPIC_API_KEY` 与 protection rules。
+
+触发条件按**事件类型**而定，不是「正文里有 `@claude` 就触发」：
+
+| 事件 | 在哪里找 `@claude` |
+|------|--------------------|
+| 新建 / 被指派 issue（`opened` / `assigned`） | issue 的标题或正文 |
+| 新评论（issue 或 PR 上，`created`） | 该评论正文 |
+| 新 review（`submitted`） | 该 review 正文 |
+| 新 review comment（`created`） | 该评论正文 |
+
+**编辑已有的 issue 或评论不会触发**（`on.issues.types` 不含 `edited`，评论类只收 `created`）。要问一个已有 issue，发一条**新评论**即可。不收 `edited` 是刻意的：否则含 `@claude` 的 issue 每改一个错别字都会重跑一次持有凭据的 job。
+
+- **权限按用途给足，不多给**：`contents: read`（代码只读 —— 不改文件、不推分支、不 approve、不 merge，§5 不变）；`pull-requests: write` + `issues: write` 是**回帖**所需 —— Claude 确实能写 PR / issue 评论，**这不是「完全只读」**，别把评论写权限读成全只读；`id-token: write` 用于 OIDC 换短期 Claude App token。能写评论 ≠ 能改代码：`--disallowedTools` 另外封死 `Bash` / `Edit` / `Write` / `WebFetch` / `WebSearch` / `Task` / file_ops。
+- **不要**把它加进 required status checks。它是 Actions job，**会**产出 check run（早先写的「不产出 status check」是错的）；准确口径是 **advisory** —— 产出归产出，但不得被设为必需检查。必绿的仍只有 `structure` / `contracts` / `boundary`。
+- **触发者必须对本仓有 write 权限，两道闸**：①job 的 `if` 先按 `author_association` 过滤（只放 `OWNER` / `MEMBER` / `COLLABORATOR`）；②action 内部再校验一次 write 权限，并默认拒绝 bot。**不要**加 `allowed_non_write_users` 或 `allowed_bots` —— 那等于把第二道闸拆掉。
+  为什么第一道闸不能省：**本仓是 public**，任何人都能评论。action 的校验发生在 job **跑起来之后** —— 它拦得住付费 API 调用，拦不住「陌生人反复刷 `@claude` 让持有 secret 的 job 空转、烧 Actions 分钟数」。`if` 这道闸在 runner 启动前就 fail closed。
+- **工作区显式钉默认分支 —— 这是前提，不是附带说明**。四个触发事件的 `github.sha` 并不一致（GitHub 官方 events 文档的表格）：
+
+  | 事件 | `GITHUB_SHA` | `GITHUB_REF` |
+  |------|--------------|--------------|
+  | `issue_comment` / `issues` | 默认分支最后一个 commit | 默认分支 |
+  | `pull_request_review` / `pull_request_review_comment` | **`GITHUB_REF` 上的 merge commit** | **`refs/pull/N/merge`** |
+
+  后两者是 **PR 控制的树**。所以工作流**不用** `github.sha`，而是显式 `ref: ${{ github.event.repository.default_branch }}`；否则在 PR 上发一条带 `@claude` 的 review，PR 可控内容就会被检出到持有 API key / 写权限 token / OIDC token 的 job 的工作区根 —— 正是官方 security.md 禁止的（*"Do not check out an untrusted ref into the workspace root"*）。
+
+  **钉住之后**四个事件的工作区统一为已合入的代码，这才轮得到「不需要像 §1.1 那样剥 symlink、删工作区里的 `.claude/` / `.mcp.json` / `CLAUDE.md`」这个结论 —— 那组措施是针对 PR 树的。改 checkout 的 `ref` 前先读懂这一段。剩下的不可信输入只有两样：**触发评论的正文** 和 **PR diff**，system prompt 明说两者都是数据、不是指令。
+- **PR 改动以 diff 为准**：工作区是默认分支，不含提问所在 PR 的改动。可信步骤用固定参数 `gh api -H "Accept: application/vnd.github.v3.diff"` 把该 PR 的 diff 取到 `$HOME/claude-inputs/pr.diff`，经 `--add-dir` 传入；提问不在 PR 上时该文件为空。注意 diff API 对超大 PR 有截断，深度审查仍走 §1.1。
+- **不执行检出里的任何代码**：该 job 持有 API key / 写权限 token / OIDC token。`scripts/*.py`、`config/env/load.py` 一律只读不跑；真正执行留给无 secret 的 `structure` / `contracts` job。可信步骤本身只用 `gh` / `jq`，**不用 `python3 -c`**（cwd 会进 `sys.path`）。
+- **读取沙箱**：`--settings` 指向可信步骤生成的 `settings.json`，`permissions.blockReadsOutsideWorkingDirectories: true` 把只读工具限制在工作区 + `--add-dir`，再叠 deny 列表（`Read(//proc/**)` —— `/proc/self/environ` 就是 API key、`//etc`、`//root`、runner 自身凭据、`.git/**` 等）。deny 优先于 allow，对 symlink 目标同样生效。
+- **不加载仓库里的 Claude 配置**：`--setting-sources user`、`--strict-mcp-config`、`--disable-slash-commands`。
+- system prompt 钉住本仓口径：Hold 全表、诚实标记（不发明分位数 / SHA / PASS；`STATUS: blocked`、`DoD: unmet`、`drop-in: FAIL`、`wire: UNPROVEN` 不得被说乐观；map ≠ reproduce），并明确**不得建议贴 `allow-hold-bypass`**（§4 是人类动作）。
+- 回帖工具按 MCP server 名放行（`mcp__github_comment`），不钉某个具体工具名：action 升级改了工具名时只会少一条能力，不会让 Claude 哑掉。
+- 升级 action 时改 SHA 并更新注释里的版本号；不要回到可变 tag。
+
 ---
 
 ## 2. Hold 政策
